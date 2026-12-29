@@ -49,7 +49,7 @@ const Sfx = (() => {
   }
   const notes = (list, step, dur, vol, type = 'triangle') => list.forEach((f, i) => tone(f, dur, vol, { type, delay: i * step }));
 
-  // 方块类型对应的音色：1 草 2 泥土 3 石头 4 基岩 5 水晶 6 土块
+  // 方块类型对应的音色：1 草 2 泥土 3 石头 4 基岩 5 水晶
   const MATERIAL = [900, 1400, 700, 2600, 300, 4200, 800];
 
   const SOUNDS = {
@@ -61,7 +61,6 @@ const Sfx = (() => {
     step: (type) => noise(MATERIAL[type] * 0.7, 0.07, 0.7),
     jump: () => tone(220, 0.09, 0.14, { to: 360 }),
     land: (type) => noise(MATERIAL[type] * 0.5, 0.13, 0.9),
-    place: () => { tone(180, 0.09, 0.4, { type: 'sine', to: 90 }); noise(600, 0.08, 0.35); },
     bedrock: () => tone(90, 0.16, 0.45, { type: 'sine', to: 55 }),
     flag: () => notes([660, 990], 0.06, 0.09, 0.3),
     unflag: () => notes([660, 440], 0.06, 0.09, 0.25),

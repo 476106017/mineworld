@@ -9,12 +9,17 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #8fc4f0;
 #stats { position: absolute; left: 14px; top: 12px; line-height: 1.7; font-size: 14px;
   background: rgba(0,0,0,.38); padding: 8px 14px; border-radius: 8px; }
 #hearts { font-size: 20px; color: #ff5a5a; letter-spacing: 3px; }
-#toast { position: absolute; left: 50%; top: 18%; transform: translateX(-50%); font-size: 18px; white-space: nowrap;
+#toast { position: absolute; left: 50%; top: 18%; transform: translateX(-50%); font-size: 18px; width: max-content; max-width: 92vw; text-align: center;
   opacity: 0; transition: opacity .3s; }
 #flash { position: absolute; inset: 0; background: #ff3b1f; opacity: 0; }
 #menu { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
   background: rgba(10,16,30,.55); overflow: auto; }
 #menu.hidden { display: none; }
+#langpick { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #111827; }
+#langpick.hidden { display: none; }
+#langpick p { text-align: center; margin-bottom: 14px; font-size: 44px; }
+#langpick button { font-size: 20px; padding: 14px 30px; }
+#langpick button.suggested { background: #3f9b52; }
 .panel { background: #1c2333ee; border: 1px solid #ffffff22; border-radius: 14px; padding: 22px 30px;
   max-width: 620px; max-height: 96vh; overflow: auto; }
 h1 { font-size: 34px; text-align: center; letter-spacing: 8px; }

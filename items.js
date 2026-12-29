@@ -1,13 +1,14 @@
 // 掉落、道具栏、投掷物与土拨鼠
 'use strict';
 const Items = (() => {
+  const tr = I18n.t;
   const INFO = {
-    clod: { name: '土块', icon: '🟫', key: 1 },
-    grenade: { name: '手榴弹', icon: '💣', key: 2 },
-    medkit: { name: '医疗包', icon: '💊', key: 3 },
-    hog: { name: '土拨鼠', icon: '🐹', key: 4 },
+    lens: { icon: '🔍', key: 1 },
+    grenade: { icon: '💣', key: 2 },
+    medkit: { icon: '💊', key: 3 },
+    hog: { icon: '🐹', key: 4 },
   };
-  const CLOD_CHANCE = 0.25;
+  const LENS_CHANCE = 0.25;
   // 挖石头的掉落率，按深度（距地表格数）分档
   const STONE_LOOT = [
     { depth: 16, medkit: 0.08, grenade: 0.09, hog: 0.06 },
@@ -22,19 +23,24 @@ const Items = (() => {
 
   let api; // 由 game.js 提供：eye, lookDir, toast, dirty, heal, hp
   let bag, xp, level, thrown = [], job = null, blast = null;
+  let drops = []; // 掉在地上还没捡的道具 {id, pos, vy, age}
+  const PICK_DELAY = 0.4, PICK_RANGE = 2; // 水平距离（格） // 刚掉出来的一小会儿捡不起来，让玩家看得见掉了什么
 
   function reset(saved) {
-    bag = { clod: 0, grenade: 0, medkit: 0, hog: 0, ...(saved && saved.bag) };
+    const { clod = 0, ...had } = (saved && saved.bag) || {}; // 旧存档的土块折成放大镜
+    bag = { lens: 0, grenade: 0, medkit: 0, hog: 0, ...had };
+    bag.lens += clod;
     xp = (saved && saved.xp) || 0;
     level = (saved && saved.level) || 1;
     thrown = []; job = null; blast = null;
+    drops = ((saved && saved.drops) || []).map((d) => ({ id: d.id === 'clod' ? 'lens' : d.id, pos: [...d.pos], vy: 0, age: PICK_DELAY }));
     hud();
   }
-  const state = () => ({ bag, xp, level });
+  const state = () => ({ bag, xp, level, drops: drops.map(({ id, pos }) => ({ id, pos })) });
 
   function hud() {
     document.getElementById('bar').innerHTML = Object.entries(INFO)
-      .map(([id, i]) => `<div class="slot${bag[id] ? '' : ' empty'}" title="${i.name}"><i>${i.key}</i>${i.icon}<b>${bag[id]}</b></div>`)
+      .map(([id, i]) => `<div class="slot${bag[id] ? '' : ' empty'}" title="${tr(id)}"><i>${i.key}</i>${i.icon}<b>${bag[id]}</b></div>`)
       .join('');
     document.getElementById('xpfill').style.width = Math.max(0, xp / need()) * 100 + '%';
     document.getElementById('xptext').textContent = `Lv.${level}　${xp} / ${need()}`;
@@ -48,30 +54,69 @@ const Items = (() => {
       level++;
       Sfx.play('level');
       api.heal();
-      api.toast(`⬆ 升到 ${level} 级：生命上限 ${maxHp()}${level <= 11 ? '，移速提升' : ''}`, 3500);
+      api.toast(tr('levelUp', { level, hp: maxHp() }) + (level <= 11 ? tr('faster') : ''), 3500);
     }
     hud();
   }
   const dugXp = (risk = 0) => addXp(XP_DIG + Math.round(2 * risk));
 
-  function give(id) {
+  // 道具从挖开的那一格蹦出来，落到地上等玩家捡
+  function drop(id, [x, y, z]) {
+    drops.push({ id, pos: [x + 0.5, y + 0.4, z + 0.5], vy: 3, age: 0 });
+  }
+
+  function pickUp(id) {
     bag[id]++;
     Sfx.play('loot');
-    api.toast(`获得 ${INFO[id].icon} ${INFO[id].name}（按 ${INFO[id].key} 使用）`);
+    api.toast(tr('picked', { ...INFO[id], name: tr(id) }));
     hud();
+  }
+
+  // 两点之间没有方块挡着
+  function clear(from, to) {
+    const len = Math.hypot(...to.map((v, i) => v - from[i]));
+    for (let t = 0; t < len; t += 0.1)
+      if (World.solid(...from.map((v, i) => Math.floor(v + (to[i] - v) * t / len)))) return false;
+    return true;
+  }
+
+  // 靠近到 1 格左右就把道具吸过来；要看得到它才吸，隔着墙或地板不行
+  function updateDrops(dt) {
+    const [px, ey, pz] = api.eye(), feet = ey - 1.6, chest = [px, feet + 0.9, pz];
+    drops = drops.filter((d) => {
+      d.age += dt;
+      const [x, y, z] = d.pos;
+      const near = d.age >= PICK_DELAY && Math.hypot(x - px, z - pz) < PICK_RANGE && y > feet - 1.5 && y < feet + 2.5
+        && [0.2, 1, 1.6].some((h) => clear([px, feet + h, pz], d.pos));
+      if (near) { // 飞向胸口，碰到就收下
+        const v = chest.map((c, i) => c - d.pos[i]), len = Math.hypot(...v), step = 9 * dt;
+        if (len - step < 0.4) { pickUp(d.id); return false; }
+        d.pos = d.pos.map((p, i) => p + v[i] / len * step);
+        d.vy = 0;
+        return true;
+      }
+      const cx = Math.floor(x), cz = Math.floor(z);
+      if (World.solid(cx, Math.floor(y), cz)) { d.pos[1] = Math.floor(y) + 1.25; d.vy = 0; } // 万一卡在方块里就顶到上面
+      else {
+        d.vy = Math.max(d.vy - 18 * dt, -12);
+        const next = y + d.vy * dt, floor = Math.floor(next - 0.25);
+        if (d.vy < 0 && World.solid(cx, floor, cz)) { d.pos[1] = floor + 1.25; d.vy = 0; } else d.pos[1] = next;
+      }
+      return true;
+    });
   }
 
   // 安全挖开一个方块后调用
   // risk 越高掉率越高（最多翻倍）
-  function loot(type, depth, risk = 0, roll = Math.random()) {
+  function loot(type, depth, risk, cell, roll = Math.random()) {
     roll /= 1 + risk;
     if (type === World.GRASS || type === World.DIRT) {
-      if (roll < CLOD_CHANCE) give('clod');
+      if (roll < LENS_CHANCE) drop('lens', cell);
     } else if (type === World.STONE) {
       const table = STONE_LOOT.find((t) => depth >= t.depth);
       let sum = 0;
       for (const id of ['medkit', 'grenade', 'hog'])
-        if (roll < (sum += table[id])) { give(id); break; }
+        if (roll < (sum += table[id])) { drop(id, cell); break; }
     }
   }
 
@@ -84,17 +129,17 @@ const Items = (() => {
   }
 
   function use(id) {
-    if (!bag[id]) { api.toast(`没有${INFO[id].name}`); Sfx.play('no'); return; }
-    if (id === 'clod') {
-      if (!api.place()) return;
+    if (!bag[id]) { api.toast(tr('none', { name: tr(id) })); Sfx.play('no'); return; }
+    if (id === 'lens') {
+      if (!api.magnify()) return;
     } else if (id === 'medkit') {
-      if (api.hp() >= maxHp()) { api.toast('生命是满的'); return; }
-      api.heal(); api.toast('💊 回复 1 点生命'); Sfx.play('heal');
+      if (api.hp() >= maxHp()) { api.toast(tr('fullHp')); return; }
+      api.heal(); api.toast(tr('healed')); Sfx.play('heal');
     } else if (id === 'hog') {
-      if (job) { api.toast('土拨鼠还在忙'); return; }
-      if (!World.flags.size) { api.toast('先插旗，土拨鼠才知道挖哪里'); return; }
+      if (job) { api.toast(tr('hogBusy')); return; }
+      if (!World.flags.size) { api.toast(tr('hogNoFlag')); return; }
       job = { queue: [...World.flags], wait: 0, at: null, good: 0, bad: 0, gained: 0 };
-      api.toast('🐹 土拨鼠出动'); Sfx.play('hog');
+      api.toast(tr('hogGo')); Sfx.play('hog');
     } else {
       const d = api.lookDir();
       Sfx.play('throw');
@@ -114,11 +159,12 @@ const Items = (() => {
     for (const m of mines) removeBlock(...m);
     blast = { x, y, z, left: 0.45 };
     Sfx.play('boom');
-    api.toast(mines.length ? `💣 引爆了 ${mines.length} 颗雷` : '💣 范围内没有雷');
+    api.toast(mines.length ? tr('grenadeHit', { n: mines.length }) : tr('grenadeMiss'));
     hud();
   }
 
   function update(dt) {
+    updateDrops(dt);
     for (const t of thrown) {
       t.life -= dt;
       for (let i = 0; i < 6 && t.life > 0; i++) {
@@ -140,7 +186,7 @@ const Items = (() => {
       // 跳过出动后已经被拔旗或挖掉的
       do { k = job.queue.shift(); } while (k && !World.flags.has(k));
       if (!k) {
-        api.toast(`🐹 收工：排雷 ${job.good}（经验 +${job.gained}），插错 ${job.bad}（经验 ${job.bad * XP_WRONG}）`, 4000);
+        api.toast(tr('hogDone', { ...job, lost: job.bad * XP_WRONG }), 4000);
         job = null;
         return;
       }
@@ -156,8 +202,20 @@ const Items = (() => {
 
   const cube = (p, r, color) => ({ box: [p.map((v) => v - r), p.map((v) => v + r)], color });
 
+  // 地上道具的小模型：[相对位置, 半边长, 颜色]，后画的小块贴在外面
+  const MODELS = {
+    lens: [...[[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]].map(([a, b]) => [[a * 0.09, 0.1 + b * 0.09, 0], 0.046, [0.93, 0.74, 0.2, 1]]), [[0, 0.1, 0], 0.045, [0.6, 0.85, 1, 0.55]], [[0, -0.1, 0], 0.035, [0.45, 0.26, 0.12, 1]], [[0, -0.17, 0], 0.035, [0.45, 0.26, 0.12, 1]]],
+    grenade: [[[0, 0, 0], 0.15, [0.2, 0.38, 0.18, 1]], [[0, 0.19, 0], 0.06, [0.6, 0.62, 0.66, 1]], [[0.08, 0.24, 0], 0.035, [0.95, 0.75, 0.2, 1]]],
+    medkit: [[[0, 0, 0], 0.17, [0.95, 0.95, 0.95, 1]], ...[[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]].map(([a, b]) => [[a * 0.07, 0.15, b * 0.07], 0.04, [0.9, 0.12, 0.1, 1]])],
+    hog: [[[0, -0.03, 0], 0.13, [0.55, 0.36, 0.2, 1]], [[0, 0.15, 0], 0.09, [0.65, 0.45, 0.27, 1]], [[-0.06, 0.26, 0], 0.028, [0.35, 0.22, 0.12, 1]], [[0.06, 0.26, 0], 0.028, [0.35, 0.22, 0.12, 1]]],
+  };
+
   function overlays() {
     const out = [];
+    for (const d of drops) {
+      const bob = 0.05 + Math.sin(performance.now() / 300 + d.pos[0] + d.pos[2]) * 0.05;
+      for (const [off, r, color] of MODELS[d.id]) out.push(cube([d.pos[0] + off[0], d.pos[1] + off[1] + bob, d.pos[2] + off[2]], r, color));
+    }
     for (const t of thrown) out.push(cube(t.pos, 0.1, [0.16, 0.3, 0.16, 1]));
     if (blast) out.push(cube([blast.x + 0.5, blast.y + 0.5, blast.z + 0.5], 2.0 - blast.left * 2, [1, 0.55, 0.1, blast.left]));
     if (job && job.at) {
@@ -173,10 +231,8 @@ const Items = (() => {
     return out;
   }
 
-  const take = (id) => { bag[id]++; hud(); };
-
   return {
-    take, addXp, dugXp, maxHp, speed, init: (a) => { api = a; }, reset, state, loot, use, update, overlays, hud, INFO,
-    get bag() { return bag; }, get xp() { return xp; }, get level() { return level; },
+    addXp, dugXp, maxHp, speed, init: (a) => { api = a; }, reset, state, loot, use, update, overlays, hud, INFO,
+    get bag() { return bag; }, get xp() { return xp; }, get level() { return level; }, get drops() { return drops; },
   };
 })();

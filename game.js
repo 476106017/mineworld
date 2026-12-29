@@ -2,6 +2,7 @@
 'use strict';
 (() => {
   const $ = (id) => document.getElementById(id);
+  const tr = I18n.t;
   const SAVE = 'leijing-save-v1';
   const REACH = 7, CRYSTAL_XP = 20;
   const spawn = () => ({ x: 0.5, y: World.BASE + 1, z: 0.5, yaw: -Math.PI / 2, pitch: -0.6 });
@@ -20,7 +21,7 @@
   function save() {
     try {
       localStorage.setItem(SAVE, JSON.stringify({
-        seed: World.seed, density: World.density, dug: [...World.dug], known: [...known], start: World.start, extra: [...World.extra], ramp: World.ramp, grid: World.grid, flags: [...World.flags], placed: [...World.placed],
+        seed: World.seed, density: World.density, dug: [...World.dug], known: [...known], start: World.start, extra: [...World.extra], ramp: World.ramp, grid: World.grid, flags: [...World.flags], revealed: [...World.revealed],
         player, hp, safeDug, items: Items.state(),
       }));
     } catch (e) { /* 存储不可用时仅本次有效 */ }
@@ -46,9 +47,9 @@
       for (let fy = y - 1; fy <= y + 1; fy++)
         for (let fz = z - 1; fz <= z + 1; fz++) {
           if (!World.dug.has(World.key(fx, fy, fz)) || World.solid(fx, fy, fz)) continue;
-          for (const n of AXES) {
-            if (World.count(fx, fy, fz, n)) continue;
-            for (const c of World.layer(fx, fy, fz, n)) if (World.solid(...c)) known.add(World.key(...c));
+          for (const n of World.mutant(fx, fy, fz) ? [null] : AXES) {
+            if (World.glitched(fx, fy, fz, n) || World.count(fx, fy, fz, n)) continue; // 故障数字看不见，谈不上白送
+            for (const c of World.region(fx, fy, fz, n)) if (World.solid(...c)) known.add(World.key(...c));
           }
         }
   }
@@ -90,10 +91,10 @@
     const el = $('flash');
     el.style.transition = 'none'; el.style.opacity = 0.75;
     requestAnimationFrame(() => requestAnimationFrame(() => { el.style.transition = 'opacity .8s'; el.style.opacity = 0; }));
-    if (hp > 0) { toast('💥 踩雷了！还剩 ' + hp + ' 条命'); return; }
+    if (hp > 0) { toast(tr('boom', { hp })); return; }
     hp = Items.maxHp();
     respawn();
-    toast('💀 你被炸飞了，回到出生点（世界保留）', 3500);
+    toast(tr('died'), 3500);
   }
 
   // 重生在离出生点最近、地表还完好的位置，避免掉回自己挖的深坑
@@ -119,7 +120,7 @@
     const open = (c) => {
       const type = World.block(...c), k = World.key(...c);
       if (queue.length > CASCADE_LIMIT || y - c[1] > CASCADE_DEPTH) return;
-      if (type === World.AIR || type === World.BEDROCK || type === World.CLOD || World.flags.has(k)) return;
+      if (type === World.AIR || type === World.BEDROCK || World.flags.has(k)) return;
       if (type === World.CRYSTAL) { known.add(k); return; } // 水晶留给玩家自己挖
       if (queue.length <= 12) Fx.burst(c, type);
       World.dug.add(k); known.delete(k);
@@ -128,7 +129,8 @@
     };
     for (let i = 0; i < queue.length && queue.length <= CASCADE_LIMIT; i++) {
       const cell = queue[i];
-      const [zx, zy, zz] = AXES.map((n) => !World.count(...cell, n));
+      if (World.mutant(...cell)) continue; // 变异格看不出哪一面是 0，不往外连锁
+      const [zx, zy, zz] = AXES.map((n) => !World.glitched(...cell, n) && !World.count(...cell, n)); // 故障的方向不连锁
       const planes = opening ? AXES.filter((_, a) => [zx, zy, zz][a])
         : [...(zy ? [AXES[1]] : []), ...(zx && zz ? [AXES[0], AXES[2]] : [])];
       for (const n of planes)
@@ -143,9 +145,9 @@
     let zeros = [];
     for (const k of World.dug) {
       const cell = k.split(',').map(Number);
-      if (World.solid(...cell)) continue;
+      if (World.solid(...cell) || World.mutant(...cell)) continue;
       for (const n of AXES) {
-        if (World.count(...cell, n)) continue;
+        if (World.glitched(...cell, n) || World.count(...cell, n)) continue;
         const spots = World.layer(...cell, n)
           .filter((c) => [World.GRASS, World.DIRT, World.STONE].includes(World.block(...c)))
           .map((c) => World.key(...c));
@@ -165,15 +167,7 @@
   function dig(x, y, z) {
     const type = World.block(x, y, z), k = World.key(x, y, z);
     if (type === World.AIR || World.flags.has(k)) return false;
-    if (type === World.BEDROCK) { Sfx.play('bedrock'); toast('基岩挖不动'); return false; }
-    if (type === World.CLOD) { // 收回自己放的土块
-      Fx.burst([x, y, z], type);
-      World.placed.delete(k);
-      Render.dirty(x, z);
-      Items.take('clod');
-      Sfx.play('dig', type);
-      return true;
-    }
+    if (type === World.BEDROCK) { Sfx.play('bedrock'); toast(tr('bedrock')); return false; }
     const first = !World.start && !World.dug.size;
     if (first) World.start = [x, y, z]; // 第一下一定安全
     remember(x, y, z);
@@ -188,9 +182,9 @@
     if (boom) explode();
     else {
       safeDug++;
-      if (type === World.CRYSTAL) { Items.addXp(CRYSTAL_XP); toast(`💎 水晶：经验 +${CRYSTAL_XP}`); Sfx.play('crystal'); }
+      if (type === World.CRYSTAL) { Items.addXp(CRYSTAL_XP); toast(tr('crystal', { xp: CRYSTAL_XP })); Sfx.play('crystal'); }
       if (!free) { // 0 指着的方块是白送的，不给奖励
-        Items.loot(type, depth, risk);
+        Items.loot(type, depth, risk, [x, y, z]);
         Items.dugXp(risk);
       }
       cascade(x, y, z, first);
@@ -202,7 +196,7 @@
   function toggleFlag(x, y, z) {
     const k = World.key(x, y, z);
     const type = World.block(x, y, z);
-    if (type === World.BEDROCK || type === World.CLOD) return; // 土块不会是雷
+    if (type === World.BEDROCK) return;
     if (World.flags.delete(k)) Sfx.play('unflag');
     else { World.flags.add(k); Sfx.play('flag'); }
     Render.dirty(x, z);
@@ -219,16 +213,12 @@
     if (Fx.progress(hit.cell, type, dt)) { dig(...hit.cell); digWait = 0.15; save(); }
   }
 
-  // 把土块放到瞄准的那个面上
-  function placeClod() {
-    const hit = raycast();
-    if (!hit) { toast('对准一个方块的面来放土块'); return false; }
-    const c = hit.cell.map((v, i) => v + hit.n[i]);
-    if (World.solid(...c) || c[1] >= World.H) return false;
-    World.place(...c);
-    if (collides(player.x, player.y, player.z)) { World.placed.delete(World.key(...c)); return false; }
-    Render.dirty(c[0], c[2]);
-    Sfx.play('place');
+  // 放大镜：看清准星所指位置的故障数字
+  function magnify() {
+    const target = aimedNumber();
+    if (!target || !World.reveal(...target.cell)) { toast(tr('lensAim')); return false; }
+    toast(tr('lensDone'));
+    Sfx.play('crystal');
     return true;
   }
 
@@ -242,17 +232,21 @@
       last = cell.join();
       if (World.solid(...cell)) return null;
       if (!World.dug.has(World.key(...cell))) continue;
-      const { n, size, center } = Render.placeNumber(cell, o), a = n[0] ? 0 : n[1] ? 1 : 2;
+      const { n, size, center, front, right, up } = Render.placeNumber(cell, o);
       if (World.shown(...cell, n) === null) continue; // 没画出来的数字，视线穿过去
-      const hitT = (center[a] - o[a]) / d[a];
-      if (hitT > 0 && center.every((c, i) => i === a || Math.abs(o[i] + d[i] * hitT - c) < size / 2 + 0.01)) return { cell, n };
+      const normal = n || front, dot = (a) => a[0] * normal[0] + a[1] * normal[1] + a[2] * normal[2];
+      const hitT = dot(center.map((c, i) => c - o[i])) / dot(d);
+      const off = center.map((c, i) => o[i] + d[i] * hitT - c);
+      const within = (axis) => Math.abs(off[0] * axis[0] + off[1] * axis[1] + off[2] * axis[2]) < size / 2 + 0.01;
+      const a = n && (n[0] ? 0 : n[1] ? 1 : 2);
+      if (hitT > 0 && (n ? off.every((v, i) => i === a || Math.abs(v) < size / 2 + 0.01) : within(right) && within(up))) return { cell, n };
     }
     return null;
   }
 
   // 某个数字的含义：它数的 8 格，以及其中的雷数和插旗数
   function numberInfo({ cell, n }) {
-    const cells = World.layer(...cell, n);
+    const cells = World.region(...cell, n);
     const solidCells = cells.filter((c) => World.solid(...c));
     return {
       cells, solidCells,
@@ -274,8 +268,9 @@
   function chord() {
     const target = aimedNumber();
     if (!target) return;
+    if (World.shown(...target.cell, target.n) === World.GLITCH) { toast(tr('glitched')); Sfx.play('no'); return; }
     const info = numberInfo(target);
-    if (info.flags !== info.mines) { toast(`连开需要插旗数(${info.flags})等于数字(${info.mines})`); Sfx.play('no'); return; }
+    if (info.flags !== info.mines) { toast(tr('chordNeed', info)); Sfx.play('no'); return; }
     const before = hp;
     for (const c of info.solidCells) {
       if (hp < before) break; // 插错旗引爆后立即停止
@@ -324,7 +319,8 @@
     $('hearts').textContent = '❤'.repeat(hp) + '♡'.repeat(Math.max(0, Items.maxHp() - hp));
     $('sDug').textContent = safeDug;
     $('sFlag').textContent = World.flags.size;
-    $('sPos').textContent = `坐标 ${Math.floor(player.x)}, ${Math.floor(player.y)}, ${Math.floor(player.z)} · 雷密度 ${Math.round(World.densityAt(Math.floor(player.x), Math.floor(player.y) - 1, Math.floor(player.z)) * 100)}%`;
+    const [x, y, z] = [player.x, player.y, player.z].map(Math.floor);
+    $('sPos').textContent = tr('pos', { x, y, z, d: Math.round(World.densityAt(x, y - 1, z) * 100) });
   }
 
   // ---------- 主循环 ----------
@@ -346,10 +342,14 @@
   function loop(now) { tick(now); requestAnimationFrame(loop); }
 
   // ---------- 输入 ----------
+  function resumeLabel() {
+    $('play').dataset.i18n = 'resume';
+    $('play').textContent = tr('resume');
+  }
   function setPlaying(on) {
     playing = on;
     $('menu').classList.toggle('hidden', on);
-    $('play').textContent = '继续游戏';
+    resumeLabel();
     if (!on) { keys.clear(); mining = false; Fx.stop(); save(); }
   }
   function lock() {
@@ -358,10 +358,24 @@
 
   $('play').onclick = () => { setPlaying(true); lock(); };
   $('reset').onclick = () => {
-    if (!confirm('放弃当前世界的进度，生成新世界？')) return;
+    if (!confirm(tr('confirmReset'))) return;
     newWorld(Number($('diff').value)); save(); setPlaying(true); lock();
   };
-  $('diff').onchange = () => toast('难度将在“生成新世界”后生效');
+  $('diff').onchange = () => toast(tr('diffLater'));
+  function chooseLanguage(lang) {
+    I18n.set(lang);
+    $('lang').value = I18n.lang;
+    Items.hud();
+    updateStats();
+    $('toast').style.opacity = 0;
+  }
+  $('lang').onchange = () => chooseLanguage($('lang').value);
+  // 第一次进游戏先选语言；浏览器语言对应的按钮高亮
+  for (const b of $('langpick').querySelectorAll('button')) {
+    b.classList.toggle('suggested', b.dataset.lang === I18n.lang);
+    b.onclick = () => { chooseLanguage(b.dataset.lang); $('langpick').classList.add('hidden'); };
+  }
+  $('langpick').classList.toggle('hidden', I18n.chosen);
 
   document.addEventListener('pointerlockchange', () => { if (!document.pointerLockElement) setPlaying(false); });
   document.addEventListener('mousemove', (e) => {
@@ -376,12 +390,13 @@
     const hit = raycast();
     if (e.button === 0) {
       mining = true;
-      if (hit && World.block(...hit.cell) === World.BEDROCK) toast('基岩挖不动');
+      if (hit && World.block(...hit.cell) === World.BEDROCK) toast(tr('bedrock'));
     } else if (e.button === 2 && hit) { toggleFlag(...hit.cell); save(); }
   });
   document.addEventListener('mouseup', (e) => { if (e.button === 0) { mining = false; Fx.stop(); } });
   document.addEventListener('contextmenu', (e) => e.preventDefault());
   document.addEventListener('keydown', (e) => {
+    if (!$('langpick').classList.contains('hidden')) return;
     if (e.code === 'KeyH') { setPlaying(!playing); if (playing) lock(); else document.exitPointerLock(); return; }
     if (e.code === 'Escape') { setPlaying(false); return; }
     if (!playing) return;
@@ -389,7 +404,7 @@
     keys.add(e.code);
     if (e.repeat) return;
     if (e.code === 'KeyE') { chord(); save(); }
-    if (e.code === 'KeyM') toast(Sfx.toggle() ? '🔊 音效已开' : '🔇 音效已关');
+    if (e.code === 'KeyM') toast(tr(Sfx.toggle() ? 'soundOn' : 'soundOff'));
     const item = Object.keys(Items.INFO).find((id) => e.code === 'Digit' + Items.INFO[id].key);
     if (item) { Items.use(item); save(); }
   });
@@ -398,11 +413,13 @@
   window.addEventListener('beforeunload', save);
 
   // ---------- 启动 ----------
+  I18n.apply();
+  $('lang').value = I18n.lang;
   Render.init();
-  Items.init({ eye, lookDir, toast, place: placeClod, remember, hp: () => hp, heal: () => hp++ });
+  Items.init({ eye, lookDir, toast, magnify, remember, hp: () => hp, heal: () => hp++ });
   const s = load();
   if (s && s.player) {
-    World.init(s.seed, s.density, s.dug, s.flags, s.placed, s.ramp === true, s.grid === true);
+    World.init(s.seed, s.density, s.dug, s.flags, s.revealed, s.ramp === true, s.grid === true);
     known = new Set(s.known || []);
     World.start = s.start || null;
     World.extra = s.extra || [];
@@ -412,7 +429,7 @@
     if (collides(player.x, player.y, player.z)) respawn();
     // 旧难度的世界在下拉框里没有对应项，保持默认选项
     if ([...$('diff').options].some((o) => Number(o.value) === s.density)) $('diff').value = String(s.density);
-    $('play').textContent = '继续游戏';
+    resumeLabel();
   } else newWorld(0.25);
   Render.stream(player.x, player.z, 2, 25);
   requestAnimationFrame(loop);

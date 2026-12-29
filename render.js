@@ -2,7 +2,7 @@
 'use strict';
 const Render = (() => {
   const TS = 64;
-  const T = { GTOP: 0, GSIDE: 1, DIRT: 2, STONE: 3, BEDROCK: 4, CRYSTAL: 5, DIGIT: 6, FLAG: 16, CLOD: 17, CRACK: 18, BLANK: 26 };
+  const T = { GTOP: 0, GSIDE: 1, DIRT: 2, STONE: 3, BEDROCK: 4, CRYSTAL: 5, DIGIT: 6, FLAG: 16, CRACK: 17, BLANK: 25, MUTANT: 26, NOISE: 53 }; // MUTANT 起连续 27 层：0~26；NOISE 起 4 种故障噪点花样
   const canvas = document.getElementById('gl');
   const gl = canvas.getContext('webgl2', { antialias: true, alpha: false });
   const chunks = new Map();
@@ -62,9 +62,6 @@ const Render = (() => {
     g.fillStyle = '#222'; g.fillRect(23, 11, 4, 39); g.fillRect(16, 49, 20, 5);
     g.restore();
     save(T.FLAG);
-    speckle([182, 134, 88], 0, TS, 22); border();
-    g.strokeStyle = '#5a3b22'; g.lineWidth = 6; g.strokeRect(5, 5, TS - 10, TS - 10);
-    save(T.CLOD);
     // 8 个阶段的裂纹：从中心向外的折线，阶段越高画得越多
     const cracks = [];
     for (let i = 0; i < 40; i++) {
@@ -80,6 +77,33 @@ const Render = (() => {
       save(T.CRACK + stage);
     }
     save(T.BLANK);
+    // 变异数字：金色立体字，没有方框
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    for (let n = 0; n <= 26; n++) {
+      g.font = `bold ${n < 10 ? 52 : 44}px Arial`;
+      g.lineJoin = 'round'; g.lineWidth = 7; g.strokeStyle = '#2a1400';
+      g.strokeText(String(n), 35, 37);
+      for (let d = 4; d > 0; d--) { g.fillStyle = '#9a5a00'; g.fillText(String(n), 32 + d, 34 + d); } // 厚度
+      g.fillStyle = '#ffd21f'; g.fillText(String(n), 32, 34);
+      save(T.MUTANT + n);
+    }
+    // 故障噪点：和数字一样大的方块，雪花点加几道错位的横条；每个点的透明度随机
+    const static_ = ['#0c0e16', '#e8e8e8', '#8a8f9c', '#35f0e0', '#ff3fd0', '#3a3f4c'];
+    const fleck = (color, x, y, w) => {
+      g.clearRect(x, y, w, 4); // 先清掉，免得叠在一起越来越不透明
+      g.globalAlpha = 0.05 + rnd() * 0.65; g.fillStyle = color; g.fillRect(x, y, w, 4);
+    };
+    for (let style = 0; style < 4; style++) {
+      for (let y = 8; y < 56; y += 4)
+        for (let x = 8; x < 56; x += 4) fleck(static_[Math.floor(rnd() * static_.length)], x, y, 4);
+      for (let i = 0; i < 3; i++) {
+        const color = static_[1 + Math.floor(rnd() * 4)];
+        const x = 2 + Math.floor(rnd() * 14), y = 8 + Math.floor(rnd() * 11) * 4, w = 34 + Math.floor(rnd() * 14);
+        for (let dx = 0; dx < w; dx += 4) fleck(color, x + dx, y, Math.min(4, w - dx));
+      }
+      g.globalAlpha = 1;
+      save(T.NOISE + style);
+    }
 
     const tex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, tex);
@@ -198,13 +222,11 @@ const Render = (() => {
   // 把方块 (x,y,z) 的一个面写进顶点数组；lift 是沿法线抬起的距离
   function emitFace(out, x, y, z, f, lift = 0) {
     const n = f.n, type = World.block(x, y, z);
-    let tile = [0, T.GSIDE, T.DIRT, T.STONE, T.BEDROCK, T.CRYSTAL, T.CLOD][type];
+    let tile = [0, T.GSIDE, T.DIRT, T.STONE, T.BEDROCK, T.CRYSTAL][type];
     if (type === World.GRASS && n[1] === 1) tile = T.GTOP;
     if (type === World.GRASS && n[1] === -1) tile = T.DIRT;
     const flagged = World.flags.has(World.key(x, y, z));
-    // 方块表面不写数字；只有放下的土块是探测器，显示它周围的雷数
-    const value = type === World.CLOD ? World.shown(x, y, z, n) : null;
-    const hint = (value === null ? T.BLANK : T.DIGIT + value) + (flagged ? 100 : 0); // +100 表示插了旗
+    const hint = T.BLANK + (flagged ? 100 : 0); // 方块表面不写数字；+100 表示插了旗
     for (const [p, u, v] of f.verts)
       out.push(x + p[0] + n[0] * lift, y + p[1] + n[1] * lift, z + p[2] + n[2] * lift, u, v, tile, hint, f.shade, n[1]);
   }
@@ -213,7 +235,7 @@ const Render = (() => {
     const out = [], CS = World.CS;
     for (let x = cx * CS; x < cx * CS + CS; x++)
       for (let z = cz * CS; z < cz * CS + CS; z++) {
-        const top = World.top(x, z);
+        const top = World.height(x, z);
         for (let y = 0; y <= top; y++) {
           if (!World.solid(x, y, z)) continue;
           for (const f of FACES) {
@@ -337,9 +359,16 @@ const Render = (() => {
   }
   // 数字画在哪：一般在空格正中；眼睛就在这一格里时退到对面那一侧并缩小，
   // 这样一格宽的地方靠着墙侧过身就能看清
-  function placeNumber(cell, eye) {
+  // 变异数字不分平面（n 为 null），始终正对玩家；right/up 是画面内的两个方向
+  function placeNumber(cell, eye, mutant = World.mutant(...cell)) {
     const n = facing(cell, eye), inside = cell.every((c, i) => c === Math.floor(eye[i]));
-    return { n, size: inside ? 0.46 : NUM_SIZE, center: cell.map((c, i) => c + 0.5 - (inside ? n[i] * 0.42 : 0)) };
+    const size = inside ? 0.46 : NUM_SIZE, center = cell.map((c, i) => c + 0.5 - (inside ? n[i] * 0.42 : 0));
+    if (!mutant) return { n, size, center };
+    const v = eye.map((e, i) => e - center[i]), len = Math.hypot(...v) || 1;
+    const front = v.map((t) => t / len), flat = Math.hypot(front[0], front[2]);
+    const right = flat > 1e-3 ? [front[2] / flat, 0, -front[0] / flat] : [1, 0, 0];
+    const up = [0, 1, 2].map((i) => front[(i + 1) % 3] * right[(i + 2) % 3] - front[(i + 2) % 3] * right[(i + 1) % 3]);
+    return { n: null, size, center, front, right, up };
   }
   const faceOf = (n) => FACES.find((f) => f.n.every((v, i) => v === n[i]));
 
@@ -356,7 +385,7 @@ const Render = (() => {
       numKey = key;
       numCache = [...World.dug].map((k) => {
         const cell = k.split(',').map(Number);
-        return { cell };
+        return { cell, mutant: World.mutant(...cell) };
       });
     }
     const near = [];
@@ -367,13 +396,18 @@ const Render = (() => {
     near.sort((a, b) => b[0] - a[0]); // 从远到近画，半透明才叠得对
     const out = [];
     const close = []; // 贴脸的另画一批
-    for (const [d, { cell }] of near) {
-      const { n, size, center } = placeNumber(cell, eye), value = World.shown(...cell, n);
+    for (const [d, { cell, mutant }] of near) {
+      const { n, size, center, right, up } = placeNumber(cell, eye, mutant), value = World.shown(...cell, n);
       if (value === null) continue;
-      const digit = T.DIGIT + value;
-      for (const [p, u, v] of faceOf(n).verts) {
-        const q = p.map((t, i) => center[i] + (t - 0.5 - n[i] * 0.5) * size);
-        (d < NUM_NEAR ? close : out).push(...q, u, v, 0, digit, 1, n[1]);
+      const bob = n ? 0 : Math.sin(performance.now() / 400 + cell[0] + cell[2]) * 0.04; // 变异数字上下浮动
+      // 故障噪点静止不动；按格子挑一种花样，相邻的不至于一模一样
+      const digit = value === World.GLITCH
+        ? T.NOISE + ((cell[0] * 3 + cell[1] * 5 + cell[2] * 7) & 3)
+        : (n ? T.DIGIT : T.MUTANT) + value;
+      for (const [p, u, v] of faceOf(n || [0, 0, 1]).verts) {
+        const q = n ? p.map((t, i) => center[i] + (t - 0.5 - n[i] * 0.5) * size)
+          : center.map((c, i) => c + ((u - 0.5) * right[i] + (0.5 - v) * up[i]) * size + (i === 1 ? bob : 0));
+        (d < NUM_NEAR ? close : out).push(...q, u, v, 0, digit, 1, n ? n[1] : 0);
       }
     }
     gl.uniform1i(U.numberOnly, 1); gl.depthMask(false);
